@@ -32,6 +32,10 @@ func main() {
 	sess, err := session.NewSession(&aws.Config{
 		Region: aws.String(*regionPtr)},
 	)
+	if err != nil {
+		fmt.Println(err.Error())
+		return
+	}
 
 	svc := ec2.New(sess)
 	input := &ec2.DescribeInstancesInput{
@@ -41,6 +45,11 @@ func main() {
 				Values: []*string{
 					aws.String(*valuePtr),
 				},
+			},
+			{
+				// Skip terminated/shutting-down instances; they have no IPs
+				Name:   aws.String("instance-state-name"),
+				Values: aws.StringSlice([]string{"pending", "running", "stopping", "stopped"}),
 			},
 		},
 	}
@@ -62,36 +71,37 @@ func main() {
 	var publicServerName string
 
 	for _, r := range result.Reservations {
-		// Get the individual EC2 instance...
-		var i = *&r.Instances[0]
-		// And the fields we need
-		var cd configData
+		// A reservation can contain more than one instance
+		for _, i := range r.Instances {
+			// The fields we need
+			var cd configData
 
-		// The key needed to log into the instance
-		cd.keyName = *i.KeyName
-		// The name of the instance is hidden in the tags array
-		cd.hostName = func(tags []*ec2.Tag) string {
-			for _, v := range tags {
-				if *v.Key == "Name" {
-					return *v.Value
+			// The key needed to log into the instance
+			cd.keyName = aws.StringValue(i.KeyName)
+			// The name of the instance is hidden in the tags array
+			cd.hostName = func(tags []*ec2.Tag) string {
+				for _, v := range tags {
+					if aws.StringValue(v.Key) == "Name" {
+						return aws.StringValue(v.Value)
+					}
 				}
+				return "NAME TAG MISSING"
+			}(i.Tags)
+			// Running instances always have a private IP
+			cd.privateIPAddress = aws.StringValue(i.PrivateIpAddress)
+			// Does it have a public IP?
+			if len(aws.StringValue(i.PublicDnsName)) > 0 {
+				// yes it does!
+				cd.publicIPAddress = aws.StringValue(i.PublicIpAddress)
+				// This is the public instance that all
+				// the other instances are hidden behind;
+				// we store this off now so we don't have to
+				// go looking for it later
+				publicServerName = cd.hostName
 			}
-			return "NAME TAG MISSING"
-		}(*&i.Tags)
-		// Instances always have a private IP
-		cd.privateIPAddress = *i.PrivateIpAddress
-		// Does it have a public IP?
-		if len(*i.PublicDnsName) > 0 {
-			// yes it does!
-			cd.publicIPAddress = *i.PublicIpAddress
-			// This is the public instance that all
-			// the other instances are hidden behind;
-			// we store this off now so we don't have to
-			// go looking for it later
-			publicServerName = cd.hostName
-		}
 
-		instances = append(instances, cd)
+			instances = append(instances, cd)
+		}
 	}
 
 	///////////////////////////////////////////////////////////////////////////
